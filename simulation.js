@@ -220,20 +220,52 @@ const simulationTripSequence = (trip) => {
 	if (parts.length !== 5 || !/^\d+$/.test(parts[3])) return null;
 	return { key: `${parts[0]}.${parts[1]}.${parts[2]}.${parts[4]}`, value: Number(parts[3]) };
 };
-const simulationContinuationCandidate = (previous, next) => {
+const simulationLayoverKey = (previous, next) => JSON.stringify([previous.anchors.at(-1).stopId, previous.direction, next.direction]);
+const simulationLayoverProfiles = (trips) => {
+	const bySequence = new Map(), samples = new Map(), profiles = new Map();
+	for (const trip of trips) {
+		const sequence = simulationTripSequence(trip);
+		if (sequence && Number.isSafeInteger(sequence.value)) bySequence.set(`${sequence.key}:${sequence.value}`, trip);
+	}
+	for (const previous of trips) {
+		const sequence = simulationTripSequence(previous);
+		if (!sequence) continue;
+		const next = bySequence.get(`${sequence.key}:${sequence.value + 1}`);
+		if (!next || previous.anchors.at(-1).stopId !== next.anchors[0].stopId) continue;
+		const gap = next.startTime - previous.endTime;
+		if (gap < 0 || gap > 2700) continue;
+		const key = simulationLayoverKey(previous, next);
+		if (!samples.has(key)) samples.set(key, []);
+		samples.get(key).push(gap);
+	}
+	for (const [key, gaps] of samples) {
+		if (gaps.length < 5) continue;
+		gaps.sort((a, b) => a - b);
+		const quantile = (q) => gaps[Math.floor((gaps.length - 1) * q)],
+			median = quantile(.5),
+			spread = quantile(.75) - quantile(.25),
+			limit = Math.min(2700, quantile(.9) + Math.max(180, 2 * spread, median * .5));
+		profiles.set(key, {median, limit});
+	}
+	return profiles;
+};
+const simulationContinuationCandidate = (previous, next, profiles) => {
 	const end = previous.anchors.at(-1),
 		start = next.anchors[0],
 		gap = next.startTime - previous.endTime;
-	if (gap < 0 || gap > 1200) return null;
+	if (gap < 0 || gap > 2700) return null;
+	if (next.startTime === previous.startTime && (next.endTime < previous.endTime || (next.endTime === previous.endTime && next.id.localeCompare(previous.id) <= 0))) return null;
 	const exactStop = end.stopId === start.stopId,
 		changesDirection = previous.direction !== next.direction,
-		distance = simulationAnchorDistance(end, start),
+		distance = exactStop ? 0 : simulationAnchorDistance(end, start),
+		profile = exactStop ? profiles.get(simulationLayoverKey(previous, next)) : null,
 		previousSequence = simulationTripSequence(previous),
 		nextSequence = simulationTripSequence(next),
-		sequenceMatch = !!previousSequence && !!nextSequence && exactStop && changesDirection && previousSequence.key === nextSequence.key && nextSequence.value === previousSequence.value + 1;
-	if (!exactStop && (!changesDirection || gap > 600 || distance > 90)) return null;
-	if (exactStop && !changesDirection && gap > 420) return null;
-	return { previous, next, exactStop, changesDirection, gap, distance, sequenceMatch };
+		sequenceMatch = !!previousSequence && !!nextSequence && exactStop && (changesDirection || !!profile) && previousSequence.key === nextSequence.key && nextSequence.value === previousSequence.value + 1,
+		defaultLimit = exactStop ? changesDirection ? sequenceMatch ? 1200 : 600 : 180 : 300,
+		limit = profile ? Math.max(profile.limit, sequenceMatch && changesDirection ? defaultLimit : 0) : defaultLimit;
+	if (gap > limit || (!exactStop && (!changesDirection || distance > 90))) return null;
+	return { previous, next, exactStop, changesDirection, gap, distance, sequenceMatch, deviation: profile ? Math.abs(gap - profile.median) : gap, review: !sequenceMatch || (profile ? gap > profile.limit : gap > 600) };
 };
 const compareSimulationContinuations = (a, b) =>
 	a.next.startTime - b.next.startTime ||
@@ -243,7 +275,7 @@ const compareSimulationContinuations = (a, b) =>
 const simulationContinuationScore = (candidate) =>
 	(candidate.exactStop ? 10000 : 0) +
 	(candidate.changesDirection ? 5000 : 0) +
-	(1200 - candidate.gap) * 2 -
+	(2700 - candidate.deviation) * 2 -
 	Math.round(candidate.distance);
 const assembleSimulationChains = (nodes, incoming, outgoing, byId) => {
 	const groups = [], visited = new Set();
@@ -274,20 +306,17 @@ const buildSimulationSequenceChains = (orderedTrips, candidates) => {
 	return assembleSimulationChains(orderedTrips, incoming, outgoing, tripById)
 		.map((trips, id) => ({ id, trips }));
 };
-const simulationChainContinuation = (previousChain, nextChain) => {
-	const candidate = simulationContinuationCandidate(previousChain.trips.at(-1), nextChain.trips[0]);
-	if (!candidate || candidate.sequenceMatch) return null;
-	if (candidate.exactStop)
-		return candidate.gap <= (candidate.changesDirection ? 600 : 180) ? candidate : null;
-	return candidate.changesDirection && candidate.gap <= 300 && candidate.distance <= 90 ? candidate : null;
+const simulationChainContinuation = (previousChain, nextChain, profiles) => {
+	const candidate = simulationContinuationCandidate(previousChain.trips.at(-1), nextChain.trips[0], profiles);
+	return candidate && !candidate.sequenceMatch ? candidate : null;
 };
-const matchSimulationChains = (chains) => {
+const matchSimulationChains = (chains, profiles) => {
 	const options = new Map();
 	for (const previousChain of chains) {
 		const list = [];
 		for (const nextChain of chains) {
 			if (previousChain === nextChain) continue;
-			const candidate = simulationChainContinuation(previousChain, nextChain);
+			const candidate = simulationChainContinuation(previousChain, nextChain, profiles);
 			if (candidate) list.push({ nextId: nextChain.id, candidate, score: simulationContinuationScore(candidate) });
 		}
 		list.sort((a, b) => b.score - a.score || compareSimulationContinuations(a.candidate, b.candidate));
@@ -321,18 +350,26 @@ const matchSimulationChains = (chains) => {
 	return { outgoing, incoming };
 };
 const buildSimulationPseudoTurns = (trips) => {
-	const orderedTrips = [...trips].sort((a, b) => a.startTime - b.startTime || a.endTime - b.endTime || a.id.localeCompare(b.id)),
+	const profiles = simulationLayoverProfiles(trips),
+		orderedTrips = [...trips].sort((a, b) => a.startTime - b.startTime || a.endTime - b.endTime || a.id.localeCompare(b.id)),
 		candidates = [];
 	for (let nextIndex = 0; nextIndex < orderedTrips.length; nextIndex++)
 		for (let previousIndex = 0; previousIndex < nextIndex; previousIndex++) {
-			const candidate = simulationContinuationCandidate(orderedTrips[previousIndex], orderedTrips[nextIndex]);
+			const candidate = simulationContinuationCandidate(orderedTrips[previousIndex], orderedTrips[nextIndex], profiles);
 			if (candidate) candidates.push(candidate);
 		}
 	const chains = buildSimulationSequenceChains(orderedTrips, candidates),
-		{ outgoing, incoming } = matchSimulationChains(chains),
+		{ outgoing, incoming } = matchSimulationChains(chains, profiles),
 		chainById = new Map(chains.map((chain) => [chain.id, chain]));
 	return assembleSimulationChains(chains, incoming, outgoing, chainById)
-		.map((trips, index) => ({ id: index + 1, label: "", trips }));
+		.map((trips, index) => {
+			const reviewGaps = [];
+			for (let i = 1; i < trips.length; i++) {
+				const candidate = simulationContinuationCandidate(trips[i - 1], trips[i], profiles);
+				if (candidate?.review) reviewGaps.push(candidate.gap);
+			}
+			return { id: index + 1, label: "", trips, reviewGaps };
+		});
 };
 const simulationPseudoTurnStateAtTime = (pseudoTurn, time) => {
 	for (let i = 0; i < pseudoTurn.trips.length; i++) {
@@ -473,7 +510,11 @@ const renderSimulationDiagnostics = (force = false) => {
 			timeline.setAttribute("aria-hidden", "true");
 			timeline.append(bar);
 			row.dataset.state = state;
-			const identifiers = el("span", "simulation-diagnostic-identifiers", `trip_id: ${pseudoTurn.trips[0].id} → ${pseudoTurn.trips.at(-1).id}`);
+			const sequences = pseudoTurn.trips.map(simulationTripSequence),
+				minSequence = sequences.every((sequence) => sequence && Number.isSafeInteger(sequence.value)) ? Math.min(...sequences.map((sequence) => sequence.value)) : "—",
+				reviews = pseudoTurn.reviewGaps.length,
+				reviewText = reviews ? ` · ${reviews} ${reviews === 1 ? "enllaç a revisar" : "enllaços a revisar"} (màx. ${Math.round(Math.max(...pseudoTurn.reviewGaps) / 60)} min)` : "",
+				identifiers = el("span", "simulation-diagnostic-identifiers", `trip_id: ${pseudoTurn.trips[0].id} → ${pseudoTurn.trips.at(-1).id} · Seq. mín.: ${minSequence}${reviewText}`);
 			row.append(number, times, status, timeline, trips, identifiers);
 			return row;
 		});
