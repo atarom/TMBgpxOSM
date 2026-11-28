@@ -43,7 +43,7 @@ const simulationBusPopupContent = (feature) => {
 		code = el("span", "popup-code", pseudoTurn ? pseudoTurn.label : "—"),
 		body = el("div", "popup-copy");
 	body.append(el("strong", "", `${feature.get("line") || ""} · pseudotorn ${pseudoTurn?.label || "—"}`));
-	if (pseudoTurn) body.append(el("span", "popup-normal-label", `Rot. ${pseudoTurn.rotationLabel || pseudoTurn.label} · GTFS ${pseudoTurn.sequenceLabel || "—"}`));
+	if (pseudoTurn) body.append(el("span", "popup-normal-label", pseudoTurn.label.startsWith("?") ? "Seqüència GTFS no comparable · identificador provisional" : "Numeració per seqüència GTFS"));
 	if (status === "waiting" && nextTrip) {
 		body.append(
 			el("span", "popup-normal-label", "Espera estimada a terminal"),
@@ -348,11 +348,7 @@ const simulationPseudoTurnStateAtTime = (pseudoTurn, time) => {
 	return null;
 };
 const simulationPseudoTurnBounds = (pseudoTurn) => [pseudoTurn.trips[0].startTime, pseudoTurn.trips.at(-1).endTime];
-const compareSimulationTurnStarts = (a, b) => a.trips[0].startTime - b.trips[0].startTime || a.trips[0].endTime - b.trips[0].endTime || a.id - b.id;
-const labelSimulationTurns = (ordered) => ordered.forEach((pseudoTurn, index) => {
-	pseudoTurn.label = String(index + 1).padStart(2, "0");
-});
-const simulationNumbering = {method: "rotation", omitted: []};
+const simulationNumbering = {omitted: []};
 const simulationSequenceOrder = (pseudoTurns) => {
 	const blocks = pseudoTurns.map((pseudoTurn) => {
 		const sequences = pseudoTurn.trips.map(simulationTripSequence);
@@ -362,7 +358,7 @@ const simulationSequenceOrder = (pseudoTurns) => {
 	if (!blocks.length || blocks.some((block) => !block || !block.valid || block.key !== blocks[0]?.key) || new Set(blocks.map((block) => block.min)).size !== blocks.length) return null;
 	return blocks.sort((a, b) => a.min - b.min).map((block) => block.pseudoTurn);
 };
-const simulationExperimentalLabels = (ordered, omitted) => {
+const simulationSequenceLabels = (ordered, omitted) => {
 	if (!ordered) return null;
 	const excluded = new Set(omitted), total = ordered.length + excluded.size;
 	if (omitted.some((value) => !Number.isInteger(value) || value < 1 || value > total)) return null;
@@ -372,39 +368,23 @@ const simulationExperimentalLabels = (ordered, omitted) => {
 const applySimulationNumbering = () => {
 	const turns = model.pseudoTurns,
 		ordered = simulationSequenceOrder(turns),
-		labels = simulationExperimentalLabels(ordered, simulationNumbering.omitted),
-		method = $("simulation-numbering-method"),
+		labels = simulationSequenceLabels(ordered, simulationNumbering.omitted),
+		activeLabels = labels || simulationSequenceLabels(ordered, []),
 		omitted = $("simulation-numbering-omitted"),
-		message = $("simulation-numbering-message"),
-		experimental = simulationNumbering.method === "sequence";
-	for (const turn of turns) {
-		turn.rotationLabel ||= turn.label;
-		turn.sequenceLabel = labels?.get(turn.id) || "";
-		turn.label = experimental && turn.sequenceLabel ? turn.sequenceLabel : turn.rotationLabel;
-	}
-	if (method) method.value = simulationNumbering.method;
+		message = $("simulation-numbering-message");
+	for (const turn of turns) turn.label = activeLabels?.get(turn.id) || `?${String(turn.id).padStart(2, "0")}`;
 	if (omitted) {
-		omitted.disabled = !experimental || !ordered;
+		omitted.disabled = !ordered;
 		omitted.setAttribute("aria-invalid", String(!!ordered && !labels));
 	}
-	if (message) message.textContent = !turns.length ? "Sense pseudotorns per comparar." : !ordered ? "Seqüència GTFS no comparable; es manté la rotació." : !labels ? "Esborra els números absents o introdueix-ne de vàlids; es manté la rotació." : experimental ? "Hipòtesi experimental: blocs ordenats per trip_id i números en ordre lexicogràfic. No són torns oficials." : "Numeració original per rotació estimada.";
+	if (message) message.textContent = !turns.length ? "Sense pseudotorns." : !ordered ? "Seqüència GTFS no comparable; els identificadors amb ? són provisionals." : !labels ? "Introdueix números absents vàlids; es mostra la numeració GTFS sense omissions." : "Numeració per seqüència GTFS. No són torns oficials.";
 	simulationDiagnosticMinute = null;
 };
 const ensureSimulationNumbering = (details) => {
 	const control = el("div", "simulation-numbering"),
-		label = el("label", "", "Mètode de numeració dels pseudotorns"),
-		method = el("select"),
-		rotation = el("option", "", "Rotació estimada"),
-		sequence = el("option", "", "Seqüència GTFS (experimental)"),
-		gapLabel = el("label", "", "Números absents (hipòtesi opcional)"),
+		gapLabel = el("label", "", "Números de pseudotorn absents"),
 		omitted = el("input"),
 		message = el("span", "simulation-numbering-message");
-	method.id = "simulation-numbering-method";
-	label.htmlFor = method.id;
-	rotation.value = "rotation";
-	sequence.value = "sequence";
-	method.append(rotation, sequence);
-	method.setAttribute("aria-describedby", "simulation-numbering-message");
 	omitted.id = "simulation-numbering-omitted";
 	gapLabel.htmlFor = omitted.id;
 	omitted.type = "text";
@@ -414,22 +394,15 @@ const ensureSimulationNumbering = (details) => {
 	omitted.setAttribute("aria-describedby", "simulation-numbering-message");
 	message.id = "simulation-numbering-message";
 	message.setAttribute("aria-live", "polite");
-	control.append(label, method, gapLabel, omitted, message);
+	control.append(gapLabel, omitted, message);
 	details.before(control);
-	const update = () => {
+	omitted.addEventListener("input", () => {
+		const value = omitted.value.trim();
+		simulationNumbering.omitted = !value ? [] : /^[0-9]+(?:\s*,\s*[0-9]+)*$/.test(value) ? [...new Set(value.split(",").map(Number))] : [NaN];
 		applySimulationNumbering();
 		closePopup();
 		renderSimulationVehicles();
 		renderSimulationDiagnostics(true);
-	};
-	method.addEventListener("change", () => {
-		simulationNumbering.method = method.value;
-		update();
-	});
-	omitted.addEventListener("input", () => {
-		const value = omitted.value.trim();
-		simulationNumbering.omitted = !value ? [] : /^[0-9]+(?:\s*,\s*[0-9]+)*$/.test(value) ? [...new Set(value.split(",").map(Number))] : [NaN];
-		update();
 	});
 	applySimulationNumbering();
 };
@@ -484,7 +457,7 @@ const renderSimulationDiagnostics = (force = false) => {
 	axisLabels.append(el("span", "", formatSimulationTime(model.min)), el("span", "", formatSimulationTime(model.max)));
 	axis.append(axisLabels);
 	const rows = [...model.pseudoTurns]
-		.sort((a, b) => Number(a.label) - Number(b.label))
+		.sort((a, b) => Number(a.label) - Number(b.label) || a.id - b.id)
 		.map((pseudoTurn) => {
 			const [start, end] = simulationPseudoTurnBounds(pseudoTurn),
 				[state, stateText] = simulationDiagnosticState(pseudoTurn, model.time),
@@ -500,7 +473,7 @@ const renderSimulationDiagnostics = (force = false) => {
 			timeline.setAttribute("aria-hidden", "true");
 			timeline.append(bar);
 			row.dataset.state = state;
-			const identifiers = el("span", "simulation-diagnostic-identifiers", `Rot. ${pseudoTurn.rotationLabel || pseudoTurn.label} · GTFS ${pseudoTurn.sequenceLabel || "—"} · trip_id: ${pseudoTurn.trips[0].id} → ${pseudoTurn.trips.at(-1).id}`);
+			const identifiers = el("span", "simulation-diagnostic-identifiers", `trip_id: ${pseudoTurn.trips[0].id} → ${pseudoTurn.trips.at(-1).id}`);
 			row.append(number, times, status, timeline, trips, identifiers);
 			return row;
 		});
@@ -512,223 +485,6 @@ const clearSimulationDiagnostics = () => {
 		list = $("simulation-diagnostics-list");
 	if (count) count.textContent = "0 del dia";
 	list?.replaceChildren();
-};
-const simulationPseudoTurnPhase = (pseudoTurn, time, directionOrder) => {
-	const pseudoTurnState = simulationPseudoTurnStateAtTime(pseudoTurn, time);
-	if (!pseudoTurnState) return null;
-	const total = pseudoTurnState.trip.path.total,
-		progress = total ? Math.max(0, Math.min(1, pseudoTurnState.distance / total)) : 0,
-		direction = directionOrder.get(pseudoTurnState.trip.direction) || 0;
-	return direction + progress;
-};
-const bestSimulationInterval = (values, evaluate, fallback) => {
-	let best = { count: -1, span: -1, time: fallback };
-	for (let i = 0; i < values.length - 1; i++) {
-		const start = values[i],
-			end = values[i + 1],
-			time = (start + end) / 2,
-			count = evaluate(time),
-			span = end - start;
-		if (count === null) continue;
-		if (count > best.count || (count === best.count && span > best.span)) best = { count, span, time };
-	}
-	return best;
-};
-const simulationPseudoTurnReference = (pseudoTurns) => {
-	const boundaries = [...new Set(pseudoTurns.flatMap((pseudoTurn) => simulationPseudoTurnBounds(pseudoTurn)))].sort((a, b) => a - b);
-	return bestSimulationInterval(boundaries, (time) => pseudoTurns.filter((pseudoTurn) => {
-		const [first, last] = simulationPseudoTurnBounds(pseudoTurn);
-		return time >= first && time <= last;
-	}).length, boundaries[0] || 0).time;
-};
-const simulationPseudoTurnInsertion = (pseudoTurn, ordered) => {
-	const [first, last] = simulationPseudoTurnBounds(pseudoTurn),
-		boundaries = new Set([first, last]);
-	for (const current of ordered) {
-		const [start, end] = simulationPseudoTurnBounds(current);
-		if (end < first || start > last) continue;
-		boundaries.add(Math.max(first, start));
-		boundaries.add(Math.min(last, end));
-	}
-	return bestSimulationInterval([...boundaries].sort((a, b) => a - b), (time) =>
-		simulationPseudoTurnStateAtTime(pseudoTurn, time)
-			? ordered.filter((current) => simulationPseudoTurnStateAtTime(current, time)).length
-			: null, (first + last) / 2);
-};
-const simulationPseudoTurnOrderMotionScore = (ordered) => {
-	let score = 0;
-	for (let i = 0; i < ordered.length - 1; i++) {
-		const current = ordered[i],
-			next = ordered[i + 1];
-		for (const currentTrip of current.trips)
-			for (const nextTrip of next.trips) {
-				if (currentTrip.direction !== nextTrip.direction) continue;
-				const start = Math.max(currentTrip.startTime, nextTrip.startTime),
-					end = Math.min(currentTrip.endTime, nextTrip.endTime);
-				if (end <= start) continue;
-				const time = (start + end) / 2,
-					currentDistance = simulationTripDistanceAtTime(currentTrip, time),
-					nextDistance = simulationTripDistanceAtTime(nextTrip, time);
-				if (currentDistance === null || nextDistance === null || currentDistance === nextDistance) continue;
-				score += nextDistance > currentDistance ? end - start : start - end;
-			}
-	}
-	return score;
-};
-const assignSimulationPseudoTurnLabelsPrevious = (pseudoTurns) => {
-	if (!pseudoTurns.length) return pseudoTurns;
-	const directions = [...new Set(pseudoTurns.flatMap((pseudoTurn) => pseudoTurn.trips.map((trip) => trip.direction)))].sort((a, b) => String(a).localeCompare(String(b), "ca", { numeric: true, sensitivity: "base" })),
-		directionOrder = new Map(directions.map((direction, index) => [direction, index])),
-		reference = simulationPseudoTurnReference(pseudoTurns),
-		ordered = pseudoTurns
-			.filter((pseudoTurn) => simulationPseudoTurnStateAtTime(pseudoTurn, reference))
-			.sort((a, b) => simulationPseudoTurnPhase(a, reference, directionOrder) - simulationPseudoTurnPhase(b, reference, directionOrder) || a.id - b.id),
-		remaining = pseudoTurns.filter((pseudoTurn) => !ordered.includes(pseudoTurn));
-	while (remaining.length) {
-		let selected = null,
-			selectedInsertion = null;
-		for (const pseudoTurn of remaining) {
-			const insertion = simulationPseudoTurnInsertion(pseudoTurn, ordered),
-				first = pseudoTurn.trips[0].startTime;
-			if (!selectedInsertion || insertion.count > selectedInsertion.count || (insertion.count === selectedInsertion.count && insertion.span > selectedInsertion.span) || (insertion.count === selectedInsertion.count && insertion.span === selectedInsertion.span && first < selected.trips[0].startTime)) {
-				selected = pseudoTurn;
-				selectedInsertion = insertion;
-			}
-		}
-		const active = ordered.filter((pseudoTurn) => simulationPseudoTurnStateAtTime(pseudoTurn, selectedInsertion.time));
-		if (!active.length) ordered.push(selected);
-		else {
-			const snapshot = [...active, selected].sort((a, b) => simulationPseudoTurnPhase(a, selectedInsertion.time, directionOrder) - simulationPseudoTurnPhase(b, selectedInsertion.time, directionOrder) || a.id - b.id),
-				index = snapshot.indexOf(selected),
-				previous = snapshot[(index - 1 + snapshot.length) % snapshot.length],
-				previousIndex = ordered.indexOf(previous);
-			ordered.splice(previousIndex + 1, 0, selected);
-		}
-		remaining.splice(remaining.indexOf(selected), 1);
-	}
-	if (simulationPseudoTurnOrderMotionScore(ordered) > 0) ordered.reverse();
-	const originIndex = ordered.indexOf([...pseudoTurns].sort(compareSimulationTurnStarts)[0]);
-	if (originIndex > 0) ordered.push(...ordered.splice(0, originIndex));
-	labelSimulationTurns(ordered);
-	return pseudoTurns;
-};
-const simulationCirculationEvents = (pseudoTurns) => {
-	const byDirection = new Map();
-	for (const pseudoTurn of pseudoTurns)
-		for (const trip of pseudoTurn.trips) {
-			const stopId = trip.anchors[0]?.stopId;
-			if (!stopId || !finite(trip.startTime)) continue;
-			if (!byDirection.has(trip.direction)) byDirection.set(trip.direction, new Map());
-			const byStop = byDirection.get(trip.direction);
-			if (!byStop.has(stopId)) byStop.set(stopId, []);
-			byStop.get(stopId).push({ time: trip.startTime, pseudoTurn });
-		}
-	const result = [];
-	for (const byStop of byDirection.values()) {
-		const events = [...byStop.values()].sort((a, b) => b.length - a.length)[0];
-		if (!events || events.length < Math.max(5, pseudoTurns.length)) continue;
-		events.sort((a, b) => a.time - b.time || a.pseudoTurn.id - b.pseudoTurn.id);
-		result.push(events);
-	}
-	return result;
-};
-const findSimulationNeighbor = (events, index, placed, maxSpan, step) => {
-	for (let j = index + step; j >= 0 && j < events.length && Math.abs(events[j].time - events[index].time) <= maxSpan; j += step) {
-		const neighbor = events[j].pseudoTurn;
-		if (neighbor === events[index].pseudoTurn) break;
-		if (placed.has(neighbor)) return neighbor;
-	}
-	return null;
-};
-const simulationCirculationOrder = (pseudoTurns) => {
-	if (pseudoTurns.length < 4) return null;
-	const eventsByDirection = simulationCirculationEvents(pseudoTurns);
-	if (!eventsByDirection.length) return null;
-	const origin = [...pseudoTurns].sort(compareSimulationTurnStarts)[0];
-	let ordered = [],
-		bestTime = Infinity;
-	const maxSpan = 6 * 3600;
-	for (const events of eventsByDirection)
-		for (let i = 0; i < events.length; i++) {
-			if (events[i].pseudoTurn !== origin) continue;
-			const observed = [],
-				seen = new Set();
-			for (let j = i; j < events.length && events[j].time - events[i].time <= maxSpan; j++) {
-				const current = events[j].pseudoTurn;
-				if (seen.has(current)) break;
-				observed.push(current);
-				seen.add(current);
-			}
-			if (observed.length > ordered.length || (observed.length === ordered.length && events[i].time < bestTime)) {
-				ordered = observed;
-				bestTime = events[i].time;
-			}
-		}
-	if (ordered.length < Math.max(4, Math.ceil(pseudoTurns.length / 2))) return null;
-	while (ordered.length < pseudoTurns.length) {
-		const placed = new Set(ordered),
-			indexes = new Map(ordered.map((pseudoTurn, index) => [pseudoTurn, index]));
-		let best = null;
-		for (const pseudoTurn of pseudoTurns) {
-			if (placed.has(pseudoTurn)) continue;
-			const observations = [];
-			for (const events of eventsByDirection)
-				for (let i = 0; i < events.length; i++) {
-					if (events[i].pseudoTurn !== pseudoTurn) continue;
-					const previous = findSimulationNeighbor(events, i, placed, maxSpan, -1),
-						next = findSimulationNeighbor(events, i, placed, maxSpan, 1);
-					if (previous && next && previous !== next) observations.push([previous, next]);
-				}
-			if (observations.length < 2) continue;
-			const count = ordered.length;
-			for (let slot = 0; slot < count; slot++) {
-				let score = 0,
-					matched = 0,
-					proximity = 0;
-				for (const [previous, next] of observations) {
-					const distance = (indexes.get(next) - indexes.get(previous) + count) % count,
-						offset = (slot - indexes.get(previous) + count) % count;
-					if (distance && offset < distance) {
-						score++;
-						matched++;
-						proximity += (offset + 1) / distance;
-					} else score -= 2;
-				}
-				const candidate = { pseudoTurn, slot, score, matched, proximity, observations: observations.length };
-				if (!best || score > best.score || (score === best.score && (proximity > best.proximity || (proximity === best.proximity && (matched > best.matched || (matched === best.matched && pseudoTurn.id < best.pseudoTurn.id)))))) best = candidate;
-			}
-		}
-		if (!best || best.score <= 0 || best.matched < Math.ceil(best.observations * 0.75)) return null;
-		ordered.splice(best.slot + 1, 0, best.pseudoTurn);
-	}
-	const orderIndexes = new Map(ordered.map((pseudoTurn, index) => [pseudoTurn, index]));
-	let checked = 0,
-		consistent = 0;
-	for (const events of eventsByDirection)
-		for (let i = 0; i < events.length; i++) {
-			const seen = new Set();
-			let previousIndex = -1,
-				valid = true;
-			for (let j = i; j < events.length && events[j].time - events[i].time <= maxSpan; j++) {
-				const current = events[j].pseudoTurn;
-				if (seen.has(current)) break;
-				seen.add(current);
-				const relativeIndex = (orderIndexes.get(current) - orderIndexes.get(events[i].pseudoTurn) + ordered.length) % ordered.length;
-				if (relativeIndex <= previousIndex) valid = false;
-				previousIndex = relativeIndex;
-			}
-			if (seen.size < Math.min(5, ordered.length)) continue;
-			checked++;
-			if (valid) consistent++;
-		}
-	if (checked >= 4 && consistent / checked < 0.9) return null;
-	return ordered;
-};
-const assignSimulationPseudoTurnLabels = (pseudoTurns) => {
-	const ordered = simulationCirculationOrder(pseudoTurns);
-	if (!ordered) return assignSimulationPseudoTurnLabelsPrevious(pseudoTurns);
-	labelSimulationTurns(ordered);
-	return pseudoTurns;
 };
 const renderSimulationVehicles = () => {
 	const simulation = model,
@@ -827,7 +583,7 @@ const setupSimulation = (route, requestedDate = "") => {
 		.filter((trip) => trip.serviceDates?.has(selectedDate))
 		.map((trip) => prepareSimulationTrip(trip, shapeById.get(trip.shapeId)))
 		.filter(Boolean);
-	simulation.pseudoTurns = assignSimulationPseudoTurnLabels(buildSimulationPseudoTurns(simulation.trips));
+	simulation.pseudoTurns = buildSimulationPseudoTurns(simulation.trips);
 	simulationNumbering.omitted = [];
 	const omitted = $("simulation-numbering-omitted");
 	if (omitted) omitted.value = "";
