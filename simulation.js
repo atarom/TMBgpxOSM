@@ -1,6 +1,6 @@
 window.TmbSimulation = (() => {
 const model = {layer:null,route:null,date:"",trips:[],pseudoTurns:[],features:new Map(),time:0,min:0,max:0,speed:30,playing:false,frame:0,lastFrame:0,open:false,prepared:false};
-const $ = (id) => document.getElementById(id);
+const $ = (id) => document.getElementById(id), speedButtons = () => document.querySelectorAll("[data-simulation-speed]");
 const finite = Number.isFinite;
 const { formatDateKey } = window.TmbGtfs;
 const el = (tag, className = "", text) => {
@@ -10,7 +10,7 @@ const el = (tag, className = "", text) => {
 	return e;
 };
 let shapeVisible = () => true, closePopup = () => {};
-const makeSimulationStyle = () => {
+const makeStyle = () => {
 	const cache = new Map();
 	return (feature) => {
 		const label = String(feature.get("pseudoTurnLabel") || ""),
@@ -34,7 +34,7 @@ const makeSimulationStyle = () => {
 		return cache.get(key);
 	};
 };
-const simulationBusPopupContent = (feature) => {
+const busPopupContent = (feature) => {
 	const status = feature.get("status"),
 		pseudoTurn = feature.get("pseudoTurn"),
 		trip = feature.get("trip"),
@@ -47,31 +47,31 @@ const simulationBusPopupContent = (feature) => {
 	if (status === "waiting" && nextTrip) {
 		body.append(
 			el("span", "popup-normal-label", "Espera estimada a terminal"),
-			el("span", "popup-normal-label", `Pròxima sortida ${formatSimulationTime(nextTrip.startTime)} · ${nextTrip.headsign || "sentit programat"}`),
+			el("span", "popup-normal-label", `Pròxima sortida ${formatTime(nextTrip.startTime)} · ${nextTrip.headsign || "sentit programat"}`),
 			el("span", "popup-normal-label", "Continuïtat inferida pel GTFS; no és un torn oficial de TMB")
 		);
 	} else if (trip) {
 		body.append(
 			el("span", "popup-normal-label", `En servei · ${trip.headsign || "sentit programat"}`),
-			el("span", "popup-normal-label", `${formatSimulationTime(trip.startTime)}–${formatSimulationTime(trip.endTime)}`),
+			el("span", "popup-normal-label", `${formatTime(trip.startTime)}–${formatTime(trip.endTime)}`),
 			el("span", "popup-normal-label", `Expedició ${trip.id}`)
 		);
 	}
 	root.append(code, body);
 	return root;
 };
-const formatSimulationTime = (value) => {
+const formatTime = (value) => {
 	const seconds = Math.max(0, Math.round(Number(value) || 0)),
 		hours = Math.floor(seconds / 3600),
 		minutes = Math.floor((seconds % 3600) / 60);
 	return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 };
-const simulationDateLabel = (key, today) => {
+const dateLabel = (key, today) => {
 	const date = new Date(Date.UTC(Number(key.slice(0, 4)), Number(key.slice(4, 6)) - 1, Number(key.slice(6, 8)))),
 		weekday = new Intl.DateTimeFormat("ca-ES", { weekday: "short", timeZone: "UTC" }).format(date).replace(/\.$/, "");
 	return `${weekday} ${formatDateKey(key)}${key === today ? " · avui" : ""}`;
 };
-const preferredSimulationDate = (route, requestedDate = "") => {
+const preferredDate = (route, requestedDate = "") => {
 	const dates = route.simulationDates || [],
 		today = route.simulationDate || "";
 	if (requestedDate && dates.includes(requestedDate)) return requestedDate;
@@ -92,7 +92,7 @@ const previousDateKey = (key) => {
 	const date = new Date(Date.UTC(Number(key.slice(0, 4)), Number(key.slice(4, 6)) - 1, Number(key.slice(6, 8))) - 86400000);
 	return `${date.getUTCFullYear()}${String(date.getUTCMonth() + 1).padStart(2, "0")}${String(date.getUTCDate()).padStart(2, "0")}`;
 };
-const currentSimulationTarget = (route) => {
+const currentTarget = (route) => {
 	const now = barcelonaNow(),
 		dates = route.simulationDates || [],
 		previousDate = previousDateKey(now.date),
@@ -100,22 +100,22 @@ const currentSimulationTarget = (route) => {
 		previousActive = dates.includes(previousDate) && (route.simulationTrips || []).some((trip) => trip.serviceDates?.has(previousDate) && trip.startTime <= previousTime && trip.endTime >= previousTime);
 	if (previousActive) return { date: previousDate, time: previousTime };
 	if (dates.includes(now.date)) return { date: now.date, time: now.seconds };
-	return { date: preferredSimulationDate(route), time: null };
+	return { date: preferredDate(route), time: null };
 };
-const populateSimulationDates = (route, selectedDate) => {
+const populateDates = (route, selectedDate) => {
 	const select = $("simulation-service-date"),
 		today = route.simulationDate || "",
 		options = (route.simulationDates || []).map((date) => {
 			const option = document.createElement("option");
 			option.value = date;
-			option.textContent = simulationDateLabel(date, today);
+			option.textContent = dateLabel(date, today);
 			return option;
 		});
 	select.replaceChildren(...options);
 	select.disabled = !options.length;
 	if (selectedDate) select.value = selectedDate;
 };
-const simulationPathForShape = (shape) => {
+const pathForShape = (shape) => {
 	if (shape.simulationPath) return shape.simulationPath;
 	const coordinates = shape.points
 		.filter(([lat, lon]) => finite(lat) && finite(lon))
@@ -126,7 +126,7 @@ const simulationPathForShape = (shape) => {
 	shape.simulationPath = { coordinates, cumulative, total: cumulative.at(-1) || 0 };
 	return shape.simulationPath;
 };
-const projectSimulationAnchor = (path, anchor, minimumSegment = 0) => {
+const projectAnchor = (path, anchor, minimumSegment = 0) => {
 	const point = ol.proj.fromLonLat([anchor.lon, anchor.lat]),
 		coordinates = path.coordinates;
 	if (coordinates.length < 2) return null;
@@ -151,7 +151,7 @@ const projectSimulationAnchor = (path, anchor, minimumSegment = 0) => {
 	}
 	return best;
 };
-const simulationCoordinateAtDistance = (path, value) => {
+const coordinateAtDistance = (path, value) => {
 	const distance = Math.max(0, Math.min(path.total, value));
 	if (!path.coordinates.length) return null;
 	if (distance <= 0) return path.coordinates[0];
@@ -171,15 +171,15 @@ const simulationCoordinateAtDistance = (path, value) => {
 		t = span ? (distance - start) / span : 0;
 	return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 };
-const prepareSimulationTrip = (trip, shape) => {
+const prepareTrip = (trip, shape) => {
 	if (!shape || trip.anchors.length < 2) return null;
-	const path = simulationPathForShape(shape);
+	const path = pathForShape(shape);
 	if (path.coordinates.length < 2 || !path.total) return null;
 	let minimumSegment = 0,
 		minimumDistance = 0;
 	const anchors = [];
 	for (const anchor of trip.anchors) {
-		const projected = projectSimulationAnchor(path, anchor, minimumSegment);
+		const projected = projectAnchor(path, anchor, minimumSegment);
 		if (!projected) continue;
 		minimumSegment = projected.segment;
 		minimumDistance = Math.max(minimumDistance, projected.distance);
@@ -193,7 +193,7 @@ const prepareSimulationTrip = (trip, shape) => {
 	if (anchors.length < 2) return null;
 	return { ...trip, shape, path, anchors };
 };
-const simulationTripDistanceAtTime = (trip, time) => {
+const tripDistanceAtTime = (trip, time) => {
 	if (time < trip.startTime || time > trip.endTime) return null;
 	const anchors = trip.anchors;
 	if (time <= anchors[0].departure) return anchors[0].distance;
@@ -210,31 +210,31 @@ const simulationTripDistanceAtTime = (trip, time) => {
 	}
 	return anchors.at(-1).distance;
 };
-const simulationAnchorDistance = (a, b) => {
+const anchorDistance = (a, b) => {
 	const x = ol.proj.fromLonLat([a.lon, a.lat]),
 		y = ol.proj.fromLonLat([b.lon, b.lat]);
 	return Math.hypot(x[0] - y[0], x[1] - y[1]);
 };
-const simulationTripSequence = (trip) => {
+const tripSequence = (trip) => {
 	const parts = String(trip.id || "").split(".");
 	if (parts.length !== 5 || !/^\d+$/.test(parts[3])) return null;
 	return { key: `${parts[0]}.${parts[1]}.${parts[2]}.${parts[4]}`, value: Number(parts[3]) };
 };
-const simulationLayoverKey = (previous, next) => JSON.stringify([previous.anchors.at(-1).stopId, previous.direction, next.direction]);
-const simulationLayoverProfiles = (trips) => {
+const layoverKey = (previous, next) => JSON.stringify([previous.anchors.at(-1).stopId, previous.direction, next.direction]);
+const layoverProfiles = (trips) => {
 	const bySequence = new Map(), samples = new Map(), profiles = new Map();
 	for (const trip of trips) {
-		const sequence = simulationTripSequence(trip);
+		const sequence = tripSequence(trip);
 		if (sequence && Number.isSafeInteger(sequence.value)) bySequence.set(`${sequence.key}:${sequence.value}`, trip);
 	}
 	for (const previous of trips) {
-		const sequence = simulationTripSequence(previous);
+		const sequence = tripSequence(previous);
 		if (!sequence) continue;
 		const next = bySequence.get(`${sequence.key}:${sequence.value + 1}`);
 		if (!next || previous.anchors.at(-1).stopId !== next.anchors[0].stopId) continue;
 		const gap = next.startTime - previous.endTime;
 		if (gap < 0 || gap > 2700) continue;
-		const key = simulationLayoverKey(previous, next);
+		const key = layoverKey(previous, next);
 		if (!samples.has(key)) samples.set(key, []);
 		samples.get(key).push(gap);
 	}
@@ -249,7 +249,7 @@ const simulationLayoverProfiles = (trips) => {
 	}
 	return profiles;
 };
-const simulationContinuationCandidate = (previous, next, profiles) => {
+const continuationCandidate = (previous, next, profiles) => {
 	const end = previous.anchors.at(-1),
 		start = next.anchors[0],
 		gap = next.startTime - previous.endTime;
@@ -257,27 +257,27 @@ const simulationContinuationCandidate = (previous, next, profiles) => {
 	if (next.startTime === previous.startTime && (next.endTime < previous.endTime || (next.endTime === previous.endTime && next.id.localeCompare(previous.id) <= 0))) return null;
 	const exactStop = end.stopId === start.stopId,
 		changesDirection = previous.direction !== next.direction,
-		distance = exactStop ? 0 : simulationAnchorDistance(end, start),
-		profile = exactStop ? profiles.get(simulationLayoverKey(previous, next)) : null,
-		previousSequence = simulationTripSequence(previous),
-		nextSequence = simulationTripSequence(next),
+		distance = exactStop ? 0 : anchorDistance(end, start),
+		profile = exactStop ? profiles.get(layoverKey(previous, next)) : null,
+		previousSequence = tripSequence(previous),
+		nextSequence = tripSequence(next),
 		sequenceMatch = !!previousSequence && !!nextSequence && exactStop && (changesDirection || !!profile) && previousSequence.key === nextSequence.key && nextSequence.value === previousSequence.value + 1,
 		defaultLimit = exactStop ? changesDirection ? sequenceMatch ? 1200 : 600 : 180 : 300,
 		limit = profile ? Math.max(profile.limit, sequenceMatch && changesDirection ? defaultLimit : 0) : defaultLimit;
 	if (gap > limit || (!exactStop && (!changesDirection || distance > 90))) return null;
 	return { previous, next, exactStop, changesDirection, gap, distance, sequenceMatch, deviation: profile ? Math.abs(gap - profile.median) : gap, review: !sequenceMatch || (profile ? gap > profile.limit : gap > 600) };
 };
-const compareSimulationContinuations = (a, b) =>
+const compareContinuations = (a, b) =>
 	a.next.startTime - b.next.startTime ||
 	Number(b.exactStop) - Number(a.exactStop) ||
 	Number(b.changesDirection) - Number(a.changesDirection) ||
 	a.gap - b.gap || a.distance - b.distance || a.previous.id.localeCompare(b.previous.id);
-const simulationContinuationScore = (candidate) =>
+const continuationScore = (candidate) =>
 	(candidate.exactStop ? 10000 : 0) +
 	(candidate.changesDirection ? 5000 : 0) +
 	(2700 - candidate.deviation) * 2 -
 	Math.round(candidate.distance);
-const assembleSimulationChains = (nodes, incoming, outgoing, byId) => {
+const assembleChains = (nodes, incoming, outgoing, byId) => {
 	const groups = [], visited = new Set();
 	for (const node of nodes) {
 		if (incoming.has(node.id) || visited.has(node.id)) continue;
@@ -294,32 +294,28 @@ const assembleSimulationChains = (nodes, incoming, outgoing, byId) => {
 		if (!visited.has(node.id)) groups.push([...(node.trips || [node])]);
 	return groups;
 };
-const buildSimulationSequenceChains = (orderedTrips, candidates) => {
+const buildSequenceChains = (orderedTrips, candidates) => {
 	const incoming = new Map(),
 		outgoing = new Map(),
 		tripById = new Map(orderedTrips.map((trip) => [trip.id, trip]));
-	for (const candidate of candidates.filter((item) => item.sequenceMatch).sort(compareSimulationContinuations)) {
+	for (const candidate of candidates.filter((item) => item.sequenceMatch).sort(compareContinuations)) {
 		if (incoming.has(candidate.next.id) || outgoing.has(candidate.previous.id)) continue;
 		incoming.set(candidate.next.id, candidate.previous.id);
 		outgoing.set(candidate.previous.id, candidate.next.id);
 	}
-	return assembleSimulationChains(orderedTrips, incoming, outgoing, tripById)
+	return assembleChains(orderedTrips, incoming, outgoing, tripById)
 		.map((trips, id) => ({ id, trips }));
 };
-const simulationChainContinuation = (previousChain, nextChain, profiles) => {
-	const candidate = simulationContinuationCandidate(previousChain.trips.at(-1), nextChain.trips[0], profiles);
-	return candidate && !candidate.sequenceMatch ? candidate : null;
-};
-const matchSimulationChains = (chains, profiles) => {
+const matchChains = (chains, profiles) => {
 	const options = new Map();
 	for (const previousChain of chains) {
 		const list = [];
 		for (const nextChain of chains) {
 			if (previousChain === nextChain) continue;
-			const candidate = simulationChainContinuation(previousChain, nextChain, profiles);
-			if (candidate) list.push({ nextId: nextChain.id, candidate, score: simulationContinuationScore(candidate) });
+			const candidate = continuationCandidate(previousChain.trips.at(-1), nextChain.trips[0], profiles);
+			if (candidate && !candidate.sequenceMatch) list.push({ nextId: nextChain.id, candidate, score: continuationScore(candidate) });
 		}
-		list.sort((a, b) => b.score - a.score || compareSimulationContinuations(a.candidate, b.candidate));
+		list.sort((a, b) => b.score - a.score || compareContinuations(a.candidate, b.candidate));
 		options.set(previousChain.id, list);
 	}
 	const matchedStart = new Map();
@@ -349,64 +345,64 @@ const matchSimulationChains = (chains, profiles) => {
 	}
 	return { outgoing, incoming };
 };
-const buildSimulationPseudoTurns = (trips) => {
-	const profiles = simulationLayoverProfiles(trips),
+const buildPseudoTurns = (trips) => {
+	const profiles = layoverProfiles(trips),
 		orderedTrips = [...trips].sort((a, b) => a.startTime - b.startTime || a.endTime - b.endTime || a.id.localeCompare(b.id)),
 		candidates = [];
 	for (let nextIndex = 0; nextIndex < orderedTrips.length; nextIndex++)
 		for (let previousIndex = 0; previousIndex < nextIndex; previousIndex++) {
-			const candidate = simulationContinuationCandidate(orderedTrips[previousIndex], orderedTrips[nextIndex], profiles);
+			const candidate = continuationCandidate(orderedTrips[previousIndex], orderedTrips[nextIndex], profiles);
 			if (candidate) candidates.push(candidate);
 		}
-	const chains = buildSimulationSequenceChains(orderedTrips, candidates),
-		{ outgoing, incoming } = matchSimulationChains(chains, profiles),
+	const chains = buildSequenceChains(orderedTrips, candidates),
+		{ outgoing, incoming } = matchChains(chains, profiles),
 		chainById = new Map(chains.map((chain) => [chain.id, chain]));
-	return assembleSimulationChains(chains, incoming, outgoing, chainById)
+	return assembleChains(chains, incoming, outgoing, chainById)
 		.map((trips, index) => {
 			const reviewGaps = [];
 			for (let i = 1; i < trips.length; i++) {
-				const candidate = simulationContinuationCandidate(trips[i - 1], trips[i], profiles);
+				const candidate = continuationCandidate(trips[i - 1], trips[i], profiles);
 				if (candidate?.review) reviewGaps.push(candidate.gap);
 			}
 			return { id: index + 1, label: "", trips, reviewGaps };
 		});
 };
-const simulationPseudoTurnStateAtTime = (pseudoTurn, time) => {
+const pseudoTurnStateAtTime = (pseudoTurn, time) => {
 	for (let i = 0; i < pseudoTurn.trips.length; i++) {
 		const trip = pseudoTurn.trips[i],
 			nextTrip = pseudoTurn.trips[i + 1],
 			running = time >= trip.startTime && time <= trip.endTime,
 			waiting = nextTrip && time > trip.endTime && time < nextTrip.startTime;
 		if (!running && !waiting) continue;
-		const distance = simulationTripDistanceAtTime(trip, running ? time : trip.endTime),
-			coordinate = distance === null ? null : simulationCoordinateAtDistance(trip.path, distance);
+		const distance = tripDistanceAtTime(trip, running ? time : trip.endTime),
+			coordinate = distance === null ? null : coordinateAtDistance(trip.path, distance);
 		return coordinate ? { status: running ? "running" : "waiting", coordinate, distance, trip, nextTrip } : null;
 	}
 	return null;
 };
-const simulationPseudoTurnBounds = (pseudoTurn) => [pseudoTurn.trips[0].startTime, pseudoTurn.trips.at(-1).endTime];
-const simulationNumbering = {omitted: []};
-const simulationSequenceOrder = (pseudoTurns) => {
+const pseudoTurnBounds = (pseudoTurn) => [pseudoTurn.trips[0].startTime, pseudoTurn.trips.at(-1).endTime];
+const numbering = {omitted: []};
+const sequenceOrder = (pseudoTurns) => {
 	const blocks = pseudoTurns.map((pseudoTurn) => {
-		const sequences = pseudoTurn.trips.map(simulationTripSequence);
+		const sequences = pseudoTurn.trips.map(tripSequence);
 		if (!sequences.length || sequences.some((sequence) => !sequence || !Number.isSafeInteger(sequence.value))) return null;
 		return {pseudoTurn, key: sequences[0].key, min: Math.min(...sequences.map((sequence) => sequence.value)), valid: sequences.every((sequence) => sequence.key === sequences[0].key)};
 	});
 	if (!blocks.length || blocks.some((block) => !block || !block.valid || block.key !== blocks[0]?.key) || new Set(blocks.map((block) => block.min)).size !== blocks.length) return null;
 	return blocks.sort((a, b) => a.min - b.min).map((block) => block.pseudoTurn);
 };
-const simulationSequenceLabels = (ordered, omitted) => {
+const sequenceLabels = (ordered, omitted) => {
 	if (!ordered) return null;
 	const excluded = new Set(omitted), total = ordered.length + excluded.size;
 	if (omitted.some((value) => !Number.isInteger(value) || value < 1 || value > total)) return null;
 	const labels = Array.from({length: total}, (_, index) => index + 1).filter((value) => !excluded.has(value)).map(String).sort();
 	return new Map(ordered.map((pseudoTurn, index) => [pseudoTurn.id, labels[index].padStart(2, "0")]));
 };
-const applySimulationNumbering = () => {
+const applyNumbering = () => {
 	const turns = model.pseudoTurns,
-		ordered = simulationSequenceOrder(turns),
-		labels = simulationSequenceLabels(ordered, simulationNumbering.omitted),
-		activeLabels = labels || simulationSequenceLabels(ordered, []),
+		ordered = sequenceOrder(turns),
+		labels = sequenceLabels(ordered, numbering.omitted),
+		activeLabels = labels || sequenceLabels(ordered, []),
 		omitted = $("simulation-numbering-omitted"),
 		message = $("simulation-numbering-message");
 	for (const turn of turns) turn.label = activeLabels?.get(turn.id) || `?${String(turn.id).padStart(2, "0")}`;
@@ -415,9 +411,15 @@ const applySimulationNumbering = () => {
 		omitted.setAttribute("aria-invalid", String(!!ordered && !labels));
 	}
 	if (message) message.textContent = !turns.length ? "Sense pseudotorns." : !ordered ? "Seqüència GTFS no comparable; els identificadors amb ? són provisionals." : !labels ? "Introdueix números absents vàlids; es mostra la numeració GTFS sense omissions." : "Numeració per seqüència GTFS. No són torns oficials.";
-	simulationDiagnosticMinute = null;
+	diagnosticMinute = null;
 };
-const ensureSimulationNumbering = (details) => {
+const resetNumbering = () => {
+	numbering.omitted = [];
+	const omitted = $("simulation-numbering-omitted");
+	if (omitted) omitted.value = "";
+	applyNumbering();
+};
+const ensureNumbering = (details) => {
 	const control = el("div", "simulation-numbering"),
 		gapLabel = el("label", "", "Números de pseudotorn absents"),
 		omitted = el("input"),
@@ -435,16 +437,16 @@ const ensureSimulationNumbering = (details) => {
 	details.before(control);
 	omitted.addEventListener("input", () => {
 		const value = omitted.value.trim();
-		simulationNumbering.omitted = !value ? [] : /^[0-9]+(?:\s*,\s*[0-9]+)*$/.test(value) ? [...new Set(value.split(",").map(Number))] : [NaN];
-		applySimulationNumbering();
+		numbering.omitted = !value ? [] : /^[0-9]+(?:\s*,\s*[0-9]+)*$/.test(value) ? [...new Set(value.split(",").map(Number))] : [NaN];
+		applyNumbering();
 		closePopup();
-		renderSimulationVehicles();
-		renderSimulationDiagnostics(true);
+		renderVehicles();
+		renderDiagnostics(true);
 	});
-	applySimulationNumbering();
+	applyNumbering();
 };
-let simulationDiagnosticMinute = null;
-const ensureSimulationDiagnostics = () => {
+let diagnosticMinute = null;
+const ensureDiagnostics = () => {
 	let details = $("simulation-diagnostics");
 	if (details) return details;
 	const legend = document.querySelector(".simulation-legend");
@@ -459,48 +461,48 @@ const ensureSimulationDiagnostics = () => {
 	summary.append(el("span", "", "Diagnòstic de pseudotorns"), count);
 	details.append(summary, list);
 	legend.before(details);
-	ensureSimulationNumbering(details);
+	ensureNumbering(details);
 	details.addEventListener("toggle", () => {
 		if (!details.open) return;
-		simulationDiagnosticMinute = null;
-		renderSimulationDiagnostics(true);
+		diagnosticMinute = null;
+		renderDiagnostics(true);
 	});
 	return details;
 };
-const simulationDiagnosticState = (pseudoTurn, time) => {
-	const active = simulationPseudoTurnStateAtTime(pseudoTurn, time),
-		[start, end] = simulationPseudoTurnBounds(pseudoTurn);
+const diagnosticState = (pseudoTurn, time) => {
+	const active = pseudoTurnStateAtTime(pseudoTurn, time),
+		[start, end] = pseudoTurnBounds(pseudoTurn);
 	if (active?.status === "running") return ["running", "En servei"];
 	if (active?.status === "waiting") return ["waiting", "En espera"];
 	if (time < start) return ["future", "Encara no iniciat"];
 	if (time > end) return ["past", "Finalitzat"];
 	return ["unknown", "Sense posició"];
 };
-const renderSimulationDiagnostics = (force = false) => {
-	const details = ensureSimulationDiagnostics(),
+const renderDiagnostics = (force = false) => {
+	const details = ensureDiagnostics(),
 		count = $("simulation-diagnostics-summary");
 	if (!details || !count) return;
 	count.textContent = `${model.pseudoTurns.length} del dia`;
 	if (!details.open) return;
 	const minute = Math.floor(model.time / 60);
-	if (!force && minute === simulationDiagnosticMinute) return;
-	simulationDiagnosticMinute = minute;
+	if (!force && minute === diagnosticMinute) return;
+	diagnosticMinute = minute;
 	const list = $("simulation-diagnostics-list");
 	if (!list) return;
 	const duration = Math.max(1, model.max - model.min),
 		percent = (time) => Math.max(0, Math.min(100, (time - model.min) / duration * 100)),
 		axis = el("div", "simulation-diagnostic-axis"),
 		axisLabels = el("div", "simulation-diagnostic-axis-labels");
-	axisLabels.append(el("span", "", formatSimulationTime(model.min)), el("span", "", formatSimulationTime(model.max)));
+	axisLabels.append(el("span", "", formatTime(model.min)), el("span", "", formatTime(model.max)));
 	axis.append(axisLabels);
 	const rows = [...model.pseudoTurns]
 		.sort((a, b) => Number(a.label) - Number(b.label) || a.id - b.id)
 		.map((pseudoTurn) => {
-			const [start, end] = simulationPseudoTurnBounds(pseudoTurn),
-				[state, stateText] = simulationDiagnosticState(pseudoTurn, model.time),
+			const [start, end] = pseudoTurnBounds(pseudoTurn),
+				[state, stateText] = diagnosticState(pseudoTurn, model.time),
 				row = el("div", "simulation-diagnostic-row"),
 				number = el("strong", "simulation-diagnostic-number", pseudoTurn.label),
-				times = el("span", "simulation-diagnostic-times", `${formatSimulationTime(start)}–${formatSimulationTime(end)}`),
+				times = el("span", "simulation-diagnostic-times", `${formatTime(start)}–${formatTime(end)}`),
 				status = el("span", `simulation-diagnostic-state simulation-diagnostic-state-${state}`, stateText),
 				trips = el("span", "simulation-diagnostic-trips", `${pseudoTurn.trips.length} exp.`),
 				timeline = el("span", "simulation-diagnostic-timeline"),
@@ -510,7 +512,7 @@ const renderSimulationDiagnostics = (force = false) => {
 			timeline.setAttribute("aria-hidden", "true");
 			timeline.append(bar);
 			row.dataset.state = state;
-			const sequences = pseudoTurn.trips.map(simulationTripSequence),
+			const sequences = pseudoTurn.trips.map(tripSequence),
 				minSequence = sequences.every((sequence) => sequence && Number.isSafeInteger(sequence.value)) ? Math.min(...sequences.map((sequence) => sequence.value)) : "—",
 				reviews = pseudoTurn.reviewGaps.length,
 				reviewText = reviews ? ` · ${reviews} ${reviews === 1 ? "enllaç a revisar" : "enllaços a revisar"} (màx. ${Math.round(Math.max(...pseudoTurn.reviewGaps) / 60)} min)` : "",
@@ -520,35 +522,34 @@ const renderSimulationDiagnostics = (force = false) => {
 		});
 	list.replaceChildren(...(rows.length ? [axis, ...rows] : []));
 };
-const clearSimulationDiagnostics = () => {
-	simulationDiagnosticMinute = null;
+const clearDiagnostics = () => {
+	diagnosticMinute = null;
 	const count = $("simulation-diagnostics-summary"),
 		list = $("simulation-diagnostics-list");
 	if (count) count.textContent = "0 del dia";
 	list?.replaceChildren();
 };
-const renderSimulationVehicles = () => {
-	const simulation = model,
-		source = simulation.layer?.getSource();
-	if (!source || !simulation.route || !simulation.open) return;
+const renderVehicles = () => {
+	const source = model.layer?.getSource();
+	if (!source || !model.route || !model.open) return;
 	const active = new Set();
 	let running = 0,
 		waiting = 0;
-	for (const pseudoTurn of simulation.pseudoTurns) {
-		const pseudoTurnState = simulationPseudoTurnStateAtTime(pseudoTurn, simulation.time);
+	for (const pseudoTurn of model.pseudoTurns) {
+		const pseudoTurnState = pseudoTurnStateAtTime(pseudoTurn, model.time);
 		if (!pseudoTurnState) continue;
 		const relevant = pseudoTurnState.status === "waiting"
 			? shapeVisible(pseudoTurnState.trip.shape) || shapeVisible(pseudoTurnState.nextTrip.shape)
 			: shapeVisible(pseudoTurnState.trip.shape);
 		if (!relevant) continue;
-		let feature = simulation.features.get(pseudoTurn.id);
+		let feature = model.features.get(pseudoTurn.id);
 		if (!feature) {
 			feature = new ol.Feature({ geometry: new ol.geom.Point(pseudoTurnState.coordinate), type: "simulation-bus" });
-			simulation.features.set(pseudoTurn.id, feature);
+			model.features.set(pseudoTurn.id, feature);
 			source.addFeature(feature);
 		} else feature.getGeometry().setCoordinates(pseudoTurnState.coordinate);
 		feature.setProperties({
-			line: simulation.route.shortName,
+			line: model.route.shortName,
 			pseudoTurnLabel: pseudoTurn.label,
 			pseudoTurn,
 			status: pseudoTurnState.status,
@@ -559,108 +560,99 @@ const renderSimulationVehicles = () => {
 		if (pseudoTurnState.status === "waiting") waiting++;
 		else running++;
 	}
-	for (const [pseudoTurnId, feature] of simulation.features)
+	for (const [pseudoTurnId, feature] of model.features)
 		if (!active.has(pseudoTurnId)) {
 			source.removeFeature(feature);
-			simulation.features.delete(pseudoTurnId);
+			model.features.delete(pseudoTurnId);
 		}
-	$("simulation-time").textContent = formatSimulationTime(simulation.time);
+	$("simulation-time").textContent = formatTime(model.time);
 	$("simulation-count").textContent = waiting ? `${running} en servei · ${waiting} en espera` : `${running} ${running === 1 ? "autobús" : "autobusos"} en servei`;
-	$("simulation-range").value = String(Math.round(simulation.time));
-	renderSimulationDiagnostics();
+	$("simulation-range").value = String(Math.round(model.time));
+	renderDiagnostics();
 };
-const setSimulationTime = (value) => {
-	const simulation = model;
-	if (!simulation.trips.length) return;
-	simulation.time = Math.max(simulation.min, Math.min(simulation.max, Number(value) || simulation.min));
-	renderSimulationVehicles();
+const setTime = (value) => {
+	if (!model.trips.length) return;
+	model.time = Math.max(model.min, Math.min(model.max, Number(value) || model.min));
+	renderVehicles();
 };
-const setSimulationSpeed = (speed) => {
+const setSpeed = (speed) => {
 	model.speed = speed;
-	for (const button of document.querySelectorAll("[data-simulation-speed]")) {
+	for (const button of speedButtons()) {
 		const selected = Number(button.dataset.simulationSpeed) === speed;
 		button.setAttribute("aria-pressed", String(selected));
 	}
 };
-const setSimulationPlaying = (playing) => {
-	const simulation = model,
-		button = $("simulation-play");
-	if (simulation.frame) cancelAnimationFrame(simulation.frame);
-	simulation.frame = 0;
-	simulation.playing = !!playing && simulation.open && simulation.trips.length > 0;
-	button.textContent = simulation.playing ? "⏸" : "▶";
-	button.setAttribute("aria-label", simulation.playing ? "Pausa" : "Reprodueix");
-	if (!simulation.playing) return;
-	if (simulation.time >= simulation.max) setSimulationTime(simulation.min);
-	simulation.lastFrame = performance.now();
+const setPlaying = (playing) => {
+	const button = $("simulation-play");
+	if (model.frame) cancelAnimationFrame(model.frame);
+	model.frame = 0;
+	model.playing = !!playing && model.open && model.trips.length > 0;
+	button.textContent = model.playing ? "⏸" : "▶";
+	button.setAttribute("aria-label", model.playing ? "Pausa" : "Reprodueix");
+	if (!model.playing) return;
+	if (model.time >= model.max) setTime(model.min);
+	model.lastFrame = performance.now();
 	const tick = (now) => {
-		if (!simulation.playing) return;
-		const elapsed = Math.min(0.25, Math.max(0, (now - simulation.lastFrame) / 1000));
-		simulation.lastFrame = now;
-		setSimulationTime(simulation.time + elapsed * simulation.speed);
-		if (simulation.time >= simulation.max) {
-			setSimulationPlaying(false);
+		if (!model.playing) return;
+		const elapsed = Math.min(0.25, Math.max(0, (now - model.lastFrame) / 1000));
+		model.lastFrame = now;
+		setTime(model.time + elapsed * model.speed);
+		if (model.time >= model.max) {
+			setPlaying(false);
 			return;
 		}
-		simulation.frame = requestAnimationFrame(tick);
+		model.frame = requestAnimationFrame(tick);
 	};
-	simulation.frame = requestAnimationFrame(tick);
+	model.frame = requestAnimationFrame(tick);
 };
 const setupSimulation = (route, requestedDate = "") => {
-	setSimulationPlaying(false);
+	setPlaying(false);
 	const now = requestedDate ? barcelonaNow() : null,
-		target = requestedDate ? { date: preferredSimulationDate(route, requestedDate), time: requestedDate === now.date ? now.seconds : null } : currentSimulationTarget(route),
-		simulation = model,
+		target = requestedDate ? { date: preferredDate(route, requestedDate), time: requestedDate === now.date ? now.seconds : null } : currentTarget(route),
 		range = $("simulation-range"),
 		play = $("simulation-play"),
 		shapeById = new Map(route.shapes.map((shape) => [shape.id, shape])),
 		selectedDate = target.date;
-	simulation.layer?.getSource().clear();
-	simulation.features.clear();
-	simulation.route = route;
-	simulation.date = selectedDate;
-	populateSimulationDates(route, selectedDate);
-	simulation.trips = (route.simulationTrips || [])
+	clearFeatures();
+	model.route = route;
+	model.date = selectedDate;
+	populateDates(route, selectedDate);
+	model.trips = (route.simulationTrips || [])
 		.filter((trip) => trip.serviceDates?.has(selectedDate))
-		.map((trip) => prepareSimulationTrip(trip, shapeById.get(trip.shapeId)))
+		.map((trip) => prepareTrip(trip, shapeById.get(trip.shapeId)))
 		.filter(Boolean);
-	simulation.pseudoTurns = buildSimulationPseudoTurns(simulation.trips);
-	simulationNumbering.omitted = [];
-	const omitted = $("simulation-numbering-omitted");
-	if (omitted) omitted.value = "";
-	applySimulationNumbering();
-	simulation.prepared = true;
-	if (!simulation.trips.length) {
+	model.pseudoTurns = buildPseudoTurns(model.trips);
+	resetNumbering();
+	model.prepared = true;
+	if (!model.trips.length) {
 		$("simulation-date").textContent = selectedDate ? `Servei programat · ${formatDateKey(selectedDate)}` : "Servei programat";
 		play.disabled = true;
 		range.disabled = true;
-		$("simulation-time").textContent = "—";
 		$("simulation-count").textContent = "Sense servei programat per a aquesta data";
-		$("simulation-start").textContent = "—";
-		$("simulation-end").textContent = "—";
-		for (const button of document.querySelectorAll("[data-simulation-speed]")) button.disabled = true;
-		clearSimulationDiagnostics();
+		for (const id of ["simulation-time", "simulation-start", "simulation-end"]) $(id).textContent = "—";
+		for (const button of speedButtons()) button.disabled = true;
+		clearDiagnostics();
 		return;
 	}
-	const pseudoTurnText = `${simulation.pseudoTurns.length} ${simulation.pseudoTurns.length === 1 ? "pseudotorn estimat" : "pseudotorns estimats"}`;
+	const pseudoTurnText = `${model.pseudoTurns.length} ${model.pseudoTurns.length === 1 ? "pseudotorn estimat" : "pseudotorns estimats"}`;
 	$("simulation-date").textContent = `Servei programat · ${pseudoTurnText}`;
-	simulation.min = Math.min(...simulation.trips.map((trip) => trip.startTime));
-	simulation.max = Math.max(...simulation.trips.map((trip) => trip.endTime));
-	simulation.time = finite(target.time) ? Math.max(simulation.min, Math.min(simulation.max, target.time)) : simulation.min;
+	model.min = Math.min(...model.trips.map((trip) => trip.startTime));
+	model.max = Math.max(...model.trips.map((trip) => trip.endTime));
+	model.time = finite(target.time) ? Math.max(model.min, Math.min(model.max, target.time)) : model.min;
 	play.disabled = false;
 	range.disabled = false;
-	range.min = String(Math.floor(simulation.min));
-	range.max = String(Math.ceil(simulation.max));
+	range.min = String(Math.floor(model.min));
+	range.max = String(Math.ceil(model.max));
 	range.step = "1";
-	$("simulation-start").textContent = formatSimulationTime(simulation.min);
-	$("simulation-end").textContent = formatSimulationTime(simulation.max);
-	for (const button of document.querySelectorAll("[data-simulation-speed]")) button.disabled = false;
-	setSimulationSpeed(simulation.speed);
-	simulationDiagnosticMinute = null;
-	renderSimulationVehicles();
+	$("simulation-start").textContent = formatTime(model.min);
+	$("simulation-end").textContent = formatTime(model.max);
+	for (const button of speedButtons()) button.disabled = false;
+	setSpeed(model.speed);
+	diagnosticMinute = null;
+	renderVehicles();
 };
 const createLayer = () => {
-	if (!model.layer) model.layer = new ol.layer.Vector({source:new ol.source.Vector(),style:makeSimulationStyle(),visible:false,zIndex:180});
+	if (!model.layer) model.layer = new ol.layer.Vector({source:new ol.source.Vector(),style:makeStyle(),visible:false,zIndex:180});
 	return model.layer;
 };
 const clearFeatures = () => {
@@ -676,24 +668,21 @@ const setOpen = (open) => {
 	if (label) label.textContent = model.open ? "Ocultar" : "Mostrar";
 	model.layer?.setVisible(model.open);
 	if (!model.open) {
-		setSimulationPlaying(false);
+		setPlaying(false);
 		clearFeatures();
 		closePopup();
 		return;
 	}
 	if (!model.prepared) setupSimulation(model.route);
-	else renderSimulationVehicles();
+	else renderVehicles();
 };
 const selectRoute = (route) => {
-	setSimulationPlaying(false);
+	setPlaying(false);
 	model.route = route;
 	model.date = "";
 	model.trips = [];
 	model.pseudoTurns = [];
-	simulationNumbering.omitted = [];
-	const omitted = $("simulation-numbering-omitted");
-	if (omitted) omitted.value = "";
-	applySimulationNumbering();
+	resetNumbering();
 	model.time = 0;
 	model.min = 0;
 	model.max = 0;
@@ -704,34 +693,33 @@ const selectRoute = (route) => {
 	setOpen(false);
 };
 const refresh = () => {
-	if (model.open) renderSimulationVehicles();
+	if (model.open) renderVehicles();
 };
 const getLayer = () => model.layer;
-const popupContent = (feature) => simulationBusPopupContent(feature);
 const init = (options = {}) => {
 	if (typeof options.isShapeVisible === "function") shapeVisible = options.isShapeVisible;
 	if (typeof options.closePopup === "function") closePopup = options.closePopup;
-	ensureSimulationDiagnostics();
+	ensureDiagnostics();
 	$("simulation-toggle")?.addEventListener("click", () => setOpen(!model.open));
-	$("simulation-play")?.addEventListener("click", () => setSimulationPlaying(!model.playing));
+	$("simulation-play")?.addEventListener("click", () => setPlaying(!model.playing));
 	$("simulation-service-date")?.addEventListener("change", (event) => {
 		if (model.route && model.open) setupSimulation(model.route, event.target.value);
 	});
 	$("simulation-service-date")?.addEventListener("pointerdown", (event) => {
 		const now = barcelonaNow();
 		if (model.route && model.open && model.date === now.date && event.currentTarget.value === now.date) {
-			setSimulationPlaying(false);
-			setSimulationTime(now.seconds);
+			setPlaying(false);
+			setTime(now.seconds);
 		}
 	});
 	$("simulation-range")?.addEventListener("input", (event) => {
 		model.lastFrame = performance.now();
-		setSimulationTime(Number(event.target.value));
+		setTime(Number(event.target.value));
 	});
-	for (const button of document.querySelectorAll("[data-simulation-speed]")) button.addEventListener("click", () => {
-		setSimulationSpeed(Number(button.dataset.simulationSpeed));
+	for (const button of speedButtons()) button.addEventListener("click", () => {
+		setSpeed(Number(button.dataset.simulationSpeed));
 		model.lastFrame = performance.now();
 	});
 };
-return {init,createLayer,getLayer,popupContent,selectRoute,refresh};
+return {init,createLayer,getLayer,popupContent: busPopupContent,selectRoute,refresh};
 })();
