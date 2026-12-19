@@ -35,10 +35,11 @@ jobs:
           import subprocess
           import zipfile
           from urllib.parse import urlsplit
+          from zoneinfo import ZoneInfo
           target = pathlib.Path('_site/gtfs.zip')
           temp = pathlib.Path('_gtfs_download.zip')
           required = {'agency.txt', 'routes.txt', 'stops.txt', 'trips.txt', 'shapes.txt', 'stop_times.txt'}
-          today = datetime.date.today().strftime('%Y%m%d')
+          today = datetime.datetime.now(ZoneInfo('Europe/Madrid')).strftime('%Y%m%d')
           def download(url, path):
               subprocess.run(['curl', '-L', '--fail', '--silent', '--show-error', '--retry', '2', '--retry-all-errors', '--connect-timeout', '20', '--max-time', '180', url, '-o', str(path)], check=True)
           def rows(z, name):
@@ -126,12 +127,15 @@ jobs:
           unzip -qq _site/gtfs.zip -d _gtfs_hash
           NEW_HASH=$(find _gtfs_hash -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f1)
           printf '%s\n' "$NEW_HASH" > _site/gtfs-version.txt
+          PREPARED_VERSION=$( { printf '%s\n' "$NEW_HASH"; sha256sum gtfs.js gtfs-processed-cache.js .github/scripts/prepare-gtfs.cjs; } | sha256sum | cut -d ' ' -f1 )
           SHOULD_DEPLOY=true
           if [ "${{ github.event_name }}" = "schedule" ]; then
-            OLD_HASH=$(curl -fsSL -H "Cache-Control: no-cache" "https://atarom.github.io/TMBgpxOSM/gtfs-version.txt?run=${GITHUB_RUN_ID}" || true)
-            if [ "$NEW_HASH" = "$OLD_HASH" ]; then
+            if curl -fsSL --connect-timeout 15 --max-time 30 -H "Cache-Control: no-cache" "https://atarom.github.io/TMBgpxOSM/gtfs-prepared.json?run=${GITHUB_RUN_ID}" -o _gtfs_manifest.json && node .github/scripts/prepare-gtfs.cjs --covers _gtfs_manifest.json "$NEW_HASH" "$PREPARED_VERSION"; then
               SHOULD_DEPLOY=false
             fi
+          fi
+          if [ "$SHOULD_DEPLOY" = "true" ]; then
+            node --max-old-space-size=8192 .github/scripts/prepare-gtfs.cjs _gtfs_hash _site "$NEW_HASH" "$PREPARED_VERSION"
           fi
           echo "should_deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
       - uses: actions/configure-pages@v6
